@@ -93,28 +93,24 @@ describe('serve stdio round-trip E2E (local PGLite → real MCP tool calls)', ()
     if (home) { try { rmSync(home, { recursive: true, force: true }); } catch { /* best-effort */ } }
   });
 
-  test('initialize handshake + tools/list exposes the core retrieval tools', async () => {
+  test('initialize handshake + tools/list exposes only the default read-only corpus tools', async () => {
     expect(connected).toBe(true);
     const { tools } = await client!.listTools();
-    const names = new Set(tools.map((t) => t.name));
-    // The core MCP tools the connect LEARN_INSTRUCTION promises always work.
-    // `capture` is deliberately NOT here — it's a CLI-only wrapper, not an MCP
-    // tool; the agent writes via put_page (regression guard for the stale
-    // LEARN_INSTRUCTION that named capture as an MCP tool).
-    for (const core of ['search', 'query', 'get_page', 'put_page', 'get_brain_identity', 'think', 'find_experts']) {
-      expect(names.has(core)).toBe(true);
+    const names = tools.map((t) => t.name);
+    expect(names).toEqual(['search', 'query', 'get_page', 'list_pages']);
+
+    // Default stdio is agent-facing read-only corpus retrieval. Writes, admin
+    // jobs, high-noise specialist tools, and CLI-only wrappers stay hidden.
+    for (const hidden of ['put_page', 'delete_page', 'get_brain_identity', 'think', 'find_experts', 'submit_job', 'schema_apply_mutations', 'search_by_image', 'recall', 'capture']) {
+      expect(names.includes(hidden)).toBe(false);
     }
-    expect(names.has('capture')).toBe(false); // CLI-only, must not be advertised as MCP
   }, 30_000);
 
-  test('tools/call get_brain_identity returns version + engine + a populated counter', async () => {
+  test('tools/call get_page returns the seeded markdown page', async () => {
     expect(connected).toBe(true);
-    const res = await client!.callTool({ name: 'get_brain_identity', arguments: {} });
+    const res = await client!.callTool({ name: 'get_page', arguments: { slug: 'marker' } });
     const text = textOf(res);
-    const id = JSON.parse(text) as { version: string; engine: string; page_count: number };
-    expect(typeof id.version).toBe('string');
-    expect(id.engine).toBe('pglite');
-    expect(id.page_count).toBeGreaterThanOrEqual(1); // the seeded page
+    expect(text).toContain(MARKER);
   }, 30_000);
 
   test('tools/call search surfaces the seeded page (keyword path, no embeddings)', async () => {

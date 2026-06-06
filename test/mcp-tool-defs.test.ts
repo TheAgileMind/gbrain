@@ -10,7 +10,7 @@
 
 import { describe, test, expect } from 'bun:test';
 import { operations } from '../src/core/operations.ts';
-import { buildToolDefs, paramDefToSchema } from '../src/mcp/tool-defs.ts';
+import { buildDefaultStdioMcpOperations, buildDefaultStdioMcpToolDefs, buildToolDefs, DEFAULT_STDIO_MCP_READ_TOOL_NAMES, paramDefToSchema } from '../src/mcp/tool-defs.ts';
 import type { ParamDef } from '../src/core/operations.ts';
 
 // Reference shape — mirrors the canonical `paramDefToSchema` helper from
@@ -81,6 +81,31 @@ describe('buildToolDefs', () => {
     expect(buildToolDefs([])).toEqual([]);
   });
 
+  test('default stdio MCP surface is the conservative read-only corpus tool set', () => {
+    const picked = buildDefaultStdioMcpOperations(operations);
+    expect(picked.map(op => op.name)).toEqual([...DEFAULT_STDIO_MCP_READ_TOOL_NAMES]);
+    expect(picked.map(op => op.name)).toEqual(['search', 'query', 'get_page', 'list_pages']);
+    for (const op of picked) {
+      expect(op.scope).toBe('read');
+      expect(op.mutating).not.toBe(true);
+      expect(op.localOnly).not.toBe(true);
+    }
+  });
+
+  test('default stdio MCP surface does not advertise write, admin, or high-noise tools', () => {
+    const names = new Set(buildDefaultStdioMcpOperations(operations).map(op => op.name));
+    for (const hidden of ['put_page', 'delete_page', 'think', 'submit_job', 'submit_agent', 'schema_apply_mutations', 'search_by_image', 'recall']) {
+      expect(names.has(hidden)).toBe(false);
+    }
+  });
+  test('default stdio MCP tool descriptions are discoverable as GBrain agent-memory tools', () => {
+    const defs = buildDefaultStdioMcpToolDefs(operations);
+    expect(defs.map(def => def.name)).toEqual(['search', 'query', 'get_page', 'list_pages']);
+    for (const def of defs) {
+      expect(def.description).toContain('GBrain MCP read-only agent-memory corpus tool');
+      expect(def.description).toContain('startup-brain retrieval');
+    }
+  });
   test('every def has object inputSchema with properties + required array', () => {
     for (const def of buildToolDefs(operations)) {
       expect(def.inputSchema.type).toBe('object');

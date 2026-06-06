@@ -37,6 +37,35 @@ export function paramDefToSchema(p: ParamDef): Record<string, unknown> {
   };
 }
 
+export const DEFAULT_STDIO_MCP_READ_TOOL_NAMES = [
+  'search',
+  'query',
+  'get_page',
+  'list_pages',
+] as const;
+
+export function buildDefaultStdioMcpOperations(ops: Operation[]): Operation[] {
+  const byName = new Map(ops.map(op => [op.name, op]));
+  return DEFAULT_STDIO_MCP_READ_TOOL_NAMES.map((name) => {
+    const op = byName.get(name);
+    if (!op) throw new Error(`Default stdio MCP tool ${name} is missing from operations`);
+    if (op.mutating || op.localOnly || op.scope !== 'read') {
+      throw new Error(`Default stdio MCP tool ${name} must be read-scope, non-mutating, and remote-callable`);
+    }
+    return op;
+  });
+}
+
+const DEFAULT_STDIO_MCP_DESCRIPTION_PREFIX =
+  'GBrain MCP read-only agent-memory corpus tool for startup-brain retrieval. ';
+
+export function buildDefaultStdioMcpToolDefs(ops: Operation[]): McpToolDef[] {
+  return buildToolDefs(buildDefaultStdioMcpOperations(ops)).map(def => ({
+    ...def,
+    description: `${DEFAULT_STDIO_MCP_DESCRIPTION_PREFIX}${def.description}`,
+  }));
+}
+
 export function buildToolDefs(ops: Operation[]): McpToolDef[] {
   return ops.map(op => ({
     name: op.name,

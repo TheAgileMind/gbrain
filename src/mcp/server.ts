@@ -4,7 +4,7 @@ import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprot
 import type { BrainEngine } from '../core/engine.ts';
 import { operations } from '../core/operations.ts';
 import { VERSION } from '../version.ts';
-import { buildToolDefs } from './tool-defs.ts';
+import { buildDefaultStdioMcpOperations, buildDefaultStdioMcpToolDefs } from './tool-defs.ts';
 import { dispatchToolCall, validateParams, buildOperationContext } from './dispatch.ts';
 import { getBrainHotMemoryMeta } from '../core/facts/meta-hook.ts';
 
@@ -14,11 +14,14 @@ export async function startMcpServer(engine: BrainEngine) {
     { capabilities: { tools: {} } },
   );
 
-  // Generate tool definitions from operations. Extracted to buildToolDefs so
-  // the subagent tool registry (v0.15+) can call the same mapper against a
-  // filtered OPERATIONS subset instead of duplicating this shape.
+  // Stdio MCP is the default local-agent surface for Claude Code and Codex.
+  // Keep it deliberately small and read-only so clients consistently surface
+  // the corpus retrieval tools instead of lazily picking from the full op catalog.
+  const stdioMcpOperations = buildDefaultStdioMcpOperations(operations);
+  const stdioMcpToolNames = new Set(stdioMcpOperations.map(op => op.name));
+
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: buildToolDefs(operations),
+    tools: buildDefaultStdioMcpToolDefs(operations),
   }));
 
   // Dispatch tool calls via shared dispatch.ts (parity with HTTP transport).
@@ -28,6 +31,18 @@ export async function startMcpServer(engine: BrainEngine) {
   // shape and cast through `any` (the SDK accepts it via the ServerResult union).
   server.setRequestHandler(CallToolRequestSchema, async (request: any): Promise<any> => {
     const { name, arguments: params } = request.params;
+    if (!stdioMcpToolNames.has(name)) {
+      return {
+        content: [{
+          type: 'text',
+          text: JSON.stringify({
+            error: 'tool_not_available',
+            message: `Tool not available on default stdio MCP surface: ` + name,
+          }, null, 2),
+        }],
+        isError: true,
+      };
+    }
     // v0.28: stdio MCP has no per-token auth (local pipe). Default the
     // takes-holder allow-list to ['world'] so agent-facing callers don't
     // see private hunches via takes_list / takes_search / query. Operators
