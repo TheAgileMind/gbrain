@@ -199,6 +199,91 @@ describe('gbrain extract timeline --source db', () => {
     expect(entries.length).toBe(3);
   });
 
+  test('derives page-level timeline entry from frontmatter date_created', async () => {
+    await engine.putPage('operating-system/gbrain-runtime-process-concurrency-2026-06-06', {
+      type: 'operating-note',
+      title: 'GBrain Runtime Process Concurrency',
+      compiled_truth: 'PGLite is single-writer; stale gbrain serve processes can block startup.',
+      timeline: '',
+      frontmatter: { date_created: '2026-06-06' },
+    } as PageInput);
+
+    await runExtract(engine, ['timeline', '--source', 'db']);
+
+    const entries = await engine.getTimeline('operating-system/gbrain-runtime-process-concurrency-2026-06-06');
+    expect(entries.length).toBe(1);
+    const date = entries[0].date as unknown;
+    expect(date instanceof Date ? date.toISOString().slice(0, 10) : String(date).slice(0, 10)).toBe('2026-06-06');
+    expect(entries[0]).toMatchObject({
+      source: 'page-date',
+      summary: 'Operating Note recorded: GBrain Runtime Process Concurrency',
+    });
+  });
+
+  test('derives page-level timeline entry from import filename on db source', async () => {
+    await engine.putPage('operating-system/gbrain-runtime-process-concurrency-2026-06-06', {
+      type: 'operating-note',
+      title: 'GBrain Runtime Process Concurrency',
+      compiled_truth: 'PGLite is single-writer; stale gbrain serve processes can block startup.',
+      timeline: '',
+      frontmatter: {},
+      effective_date: null,
+      effective_date_source: null,
+      import_filename: 'gbrain-runtime-process-concurrency-2026-06-06',
+    } as PageInput);
+
+    await runExtract(engine, ['timeline', '--source', 'db']);
+
+    const entries = await engine.getTimeline('operating-system/gbrain-runtime-process-concurrency-2026-06-06');
+    expect(entries.length).toBe(1);
+    const date = entries[0].date as unknown;
+    expect(date instanceof Date ? date.toISOString().slice(0, 10) : String(date).slice(0, 10)).toBe('2026-06-06');
+    expect(entries[0]).toMatchObject({
+      source: 'page-date',
+      summary: 'Operating Note recorded: GBrain Runtime Process Concurrency',
+    });
+  });
+
+  test('derives page-level timeline entry from non-fallback effective date on db source', async () => {
+    await engine.putPage('meetings/redefine-agent-memory-review', {
+      type: 'meeting',
+      title: 'REDEFINE Agent Memory Review',
+      compiled_truth: 'Reviewed GBrain as agent memory for REDEFINE.',
+      timeline: '',
+      frontmatter: {},
+      effective_date: new Date('2026-06-05T00:00:00.000Z'),
+      effective_date_source: 'date',
+      import_filename: null,
+    } as PageInput);
+
+    await runExtract(engine, ['timeline', '--source', 'db']);
+
+    const entries = await engine.getTimeline('meetings/redefine-agent-memory-review');
+    expect(entries.length).toBe(1);
+    const date = entries[0].date as unknown;
+    expect(date instanceof Date ? date.toISOString().slice(0, 10) : String(date).slice(0, 10)).toBe('2026-06-05');
+    expect(entries[0]).toMatchObject({
+      source: 'page-date',
+      summary: 'Meeting recorded: REDEFINE Agent Memory Review',
+    });
+  });
+
+  test('does not add page-level duplicate when explicit timeline exists on same date', async () => {
+    await engine.putPage('projects/redefine', {
+      type: 'project',
+      title: 'REDEFINE',
+      compiled_truth: '',
+      timeline: '- **2026-06-05** | Explicit launch decision',
+      frontmatter: { date_created: '2026-06-05' },
+    } as PageInput);
+
+    await runExtract(engine, ['timeline', '--source', 'db']);
+
+    const entries = await engine.getTimeline('projects/redefine');
+    expect(entries.length).toBe(1);
+    expect(entries[0].summary).toBe('Explicit launch decision');
+  });
+
   test('--dry-run --json emits JSON, no DB writes', async () => {
     await engine.putPage('people/alice', {
       type: 'person', title: 'Alice', compiled_truth: '',

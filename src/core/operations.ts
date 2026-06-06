@@ -16,7 +16,7 @@ import { expandQuery } from './search/expansion.ts';
 import { dedupResults } from './search/dedup.ts';
 import { captureEvalCandidate, isEvalCaptureEnabled, isEvalScrubEnabled } from './eval-capture.ts';
 import type { HybridSearchMeta } from './types.ts';
-import { extractPageLinks, isAutoLinkEnabled, isAutoTimelineEnabled, isGlobalBasenameEnabled, parseTimelineEntries, makeResolver, type UnresolvedFrontmatterRef } from './link-extraction.ts';
+import { extractPageLinks, isAutoLinkEnabled, isAutoTimelineEnabled, isGlobalBasenameEnabled, parseTimelineEntries, derivePageTimelineEntry, makeResolver, type UnresolvedFrontmatterRef } from './link-extraction.ts';
 import { isFactsBackstopEligible } from './facts/eligibility.ts';
 import { stripTakesFence } from './takes-fence.ts';
 import { stripFactsFence } from './facts-fence.ts';
@@ -854,13 +854,32 @@ const put_page: Operation = {
         if (enabled) {
           const fullContent = result.parsedPage.compiled_truth + '\n' + result.parsedPage.timeline;
           const entries = parseTimelineEntries(fullContent);
-          if (entries.length > 0) {
-            const batch = entries.map(e => ({
+          const derived = derivePageTimelineEntry({
+            slug,
+            title: result.parsedPage.title,
+            type: result.parsedPage.type,
+            frontmatter: result.parsedPage.frontmatter,
+            existingEntries: entries,
+          });
+          const batch = [
+            ...entries.map(e => ({
               slug,
               date: e.date,
+              source: '',
               summary: e.summary,
               detail: e.detail || '',
-            }));
+              source_id: ctx.sourceId ?? 'default',
+            })),
+            ...(derived ? [{
+              slug,
+              date: derived.date,
+              source: 'page-date',
+              summary: derived.summary,
+              detail: derived.detail,
+              source_id: ctx.sourceId ?? 'default',
+            }] : []),
+          ];
+          if (batch.length > 0) {
             // v0.41.18.0: engine self-retries on Supavisor circuit-breaker
             // recovery. auditSite label routes the audit JSONL emission so
             // operators can attribute losses to the agent-write path.

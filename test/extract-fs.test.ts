@@ -158,6 +158,35 @@ title: Alice
 
     expect(elapsedMs).toBeLessThan(2000);
   });
+
+  test('derives page-level entry from markdown frontmatter date_created', async () => {
+    await engine.putPage('operating-system/gbrain-runtime-process-concurrency-2026-06-06', {
+      type: 'operating-note',
+      title: 'GBrain Runtime Process Concurrency',
+      compiled_truth: '',
+      timeline: '',
+    });
+
+    writeFile('operating-system/gbrain-runtime-process-concurrency-2026-06-06.md', `---
+title: GBrain Runtime Process Concurrency
+type: operating-note
+date_created: 2026-06-06
+---
+
+PGLite is single-writer; parent-died cleanup matters.
+`);
+
+    await runExtract(engine, ['timeline', '--dir', brainDir]);
+
+    const entries = await engine.getTimeline('operating-system/gbrain-runtime-process-concurrency-2026-06-06');
+    expect(entries.length).toBe(1);
+    const date = entries[0].date as unknown;
+    expect(date instanceof Date ? date.toISOString().slice(0, 10) : String(date).slice(0, 10)).toBe('2026-06-06');
+    expect(entries[0]).toMatchObject({
+      source: 'page-date',
+      summary: 'Operating Note recorded: GBrain Runtime Process Concurrency',
+    });
+  });
 });
 
 describe('gbrain extract --dir default resolution', () => {

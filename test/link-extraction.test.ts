@@ -7,6 +7,7 @@ import {
   inferLinkType,
   makeResolver,
   parseTimelineEntries,
+  derivePageTimelineEntry,
   isAutoLinkEnabled,
   FRONTMATTER_LINK_MAP,
   type SlugResolver,
@@ -693,6 +694,58 @@ More prose here.
 - **2026-02-20** | Another event`;
     const entries = parseTimelineEntries(content);
     expect(entries.length).toBe(2);
+  });
+});
+
+describe('derivePageTimelineEntry', () => {
+  test('derives a page-level entry from non-fallback effective_date', () => {
+    const entry = derivePageTimelineEntry({
+      slug: 'operating-system/gbrain-runtime-process-concurrency-2026-06-06',
+      title: 'GBrain Runtime Process Concurrency',
+      type: 'operating-note',
+      effectiveDate: new Date('2026-06-06T12:00:00Z'),
+      effectiveDateSource: 'date',
+    });
+    expect(entry).toEqual({
+      date: '2026-06-06',
+      summary: 'Operating Note recorded: GBrain Runtime Process Concurrency',
+      detail: 'Derived from page metadata (effective_date:date) for operating-system/gbrain-runtime-process-concurrency-2026-06-06.',
+    });
+  });
+
+  test('ignores fallback effective_date and uses durable frontmatter date_created', () => {
+    const entry = derivePageTimelineEntry({
+      slug: 'projects/redefine',
+      title: 'REDEFINE',
+      type: 'project',
+      effectiveDate: new Date('2026-06-09T00:00:00Z'),
+      effectiveDateSource: 'fallback',
+      frontmatter: { date_created: '2026-06-05' },
+    });
+    expect(entry?.date).toBe('2026-06-05');
+    expect(entry?.detail).toContain('frontmatter:date_created');
+  });
+
+  test('skips derived entry when an explicit timeline entry already exists for the date', () => {
+    const entry = derivePageTimelineEntry({
+      slug: 'projects/redefine',
+      title: 'REDEFINE',
+      type: 'project',
+      frontmatter: { date: '2026-06-05' },
+      existingEntries: [{ date: '2026-06-05', summary: 'Explicit event', detail: '' }],
+    });
+    expect(entry).toBeNull();
+  });
+
+  test('uses dates embedded in import filename when no frontmatter date exists', () => {
+    const entry = derivePageTimelineEntry({
+      slug: 'research/hermes-agent-architecture-2026-06-04',
+      title: 'Hermes Agent Architecture',
+      type: 'research',
+      importFilename: 'hermes-agent-architecture-2026-06-04',
+    });
+    expect(entry?.date).toBe('2026-06-04');
+    expect(entry?.detail).toContain('filename');
   });
 });
 

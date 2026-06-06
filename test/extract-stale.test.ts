@@ -119,6 +119,28 @@ describe('gbrain extract --stale', () => {
     expect(await engine.countStalePagesForExtraction({ versionTs: LINK_EXTRACTOR_VERSION_TS })).toBe(0);
   });
 
+  test('extracts page-date timeline entries and stamps processed pages', async () => {
+    await engine.putPage('operating-system/gbrain-runtime-process-concurrency-2026-06-06', {
+      type: 'operating-note',
+      title: 'GBrain Runtime Process Concurrency',
+      compiled_truth: 'PGLite is single-writer; stale gbrain serve processes can block startup.',
+      timeline: '',
+      frontmatter: { date_created: '2026-06-06' },
+    } as PageInput);
+
+    await runExtract(engine, ['--stale']);
+
+    const entries = await engine.getTimeline('operating-system/gbrain-runtime-process-concurrency-2026-06-06');
+    expect(entries.length).toBe(1);
+    const date = entries[0].date as unknown;
+    expect(date instanceof Date ? date.toISOString().slice(0, 10) : String(date).slice(0, 10)).toBe('2026-06-06');
+    expect(entries[0]).toMatchObject({
+      source: 'page-date',
+      summary: 'Operating Note recorded: GBrain Runtime Process Concurrency',
+    });
+    expect(await stampOf('operating-system/gbrain-runtime-process-concurrency-2026-06-06')).not.toBeNull();
+  });
+
   test('idempotent: second run finds 0 stale and creates no new links', async () => {
     await engine.putPage('people/alice', personPage('Alice'));
     await engine.putPage('companies/acme', companyPage('Acme', '[Alice](people/alice) advises [Acme](companies/acme).'));
@@ -155,23 +177,21 @@ describe('gbrain extract --stale', () => {
     expect(await engine.countStalePagesForExtraction({ versionTs: LINK_EXTRACTOR_VERSION_TS })).toBe(0);
 
     // Simulate an edit that adds a link WITHOUT extracting (MCP put_page /
-    // sync --no-extract). Use relative intervals so it's clock-agnostic: the
-    // stamp + edit both land in the recent past (after LINK_EXTRACTOR_VERSION_TS),
-    // with updated_at AFTER the stamp — and crucially both BEFORE real-now, so
-    // the re-extract's now()-stamp deterministically supersedes the edit.
+    // sync --no-extract). Use fixed timestamps after LINK_EXTRACTOR_VERSION_TS
+    // so the edited-page arm is isolated from the version-bump arm.
     await engine.executeRaw(
       `UPDATE pages
          SET compiled_truth = $1,
-             links_extracted_at = now() - interval '2 hours',
-             updated_at = now() - interval '1 hour'
+             links_extracted_at = '2026-06-07 08:00:00+00',
+             updated_at = '2026-06-07 09:00:00+00'
        WHERE slug = 'companies/acme'`,
       ['[Alice](people/alice) now works at [Acme](companies/acme).'],
     );
     // Re-flagged stale by the updated_at arm (updated > stamp).
     expect(await engine.countStalePagesForExtraction({ versionTs: LINK_EXTRACTOR_VERSION_TS })).toBe(1);
 
-    // extract --stale picks it up, creates the now-present edge, and re-stamps
-    // at now() (> the edit's updated_at) so the page is fresh again.
+    // extract --stale picks it up, creates the now-present edge, and stamps at
+    // the exact updated_at watermark so the page is fresh again.
     await runExtract(engine, ['--stale']);
     const links = await engine.getLinks('companies/acme');
     expect(links.some(l => l.to_slug === 'people/alice')).toBe(true);
@@ -188,7 +208,7 @@ describe('gbrain extract --stale', () => {
     await engine.putPage('companies/acme', companyPage('Acme', '[Alice](people/alice) advises [Acme](companies/acme).'));
     // Microsecond-precision updated_at, recent (after LINK_EXTRACTOR_VERSION_TS) so the
     // version arm doesn't fire — the edited arm is what must clear.
-    await engine.executeRaw(`UPDATE pages SET updated_at = '2026-06-02 08:18:58.999166+00'`);
+    await engine.executeRaw(`UPDATE pages SET updated_at = '2026-06-07 08:18:58.999166+00'`);
     expect(await engine.countStalePagesForExtraction({ versionTs: LINK_EXTRACTOR_VERSION_TS })).toBe(2);
 
     await runExtract(engine, ['--stale']);

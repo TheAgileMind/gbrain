@@ -13,6 +13,7 @@
 
 import type { BrainEngine } from './engine.ts';
 import type { PageType } from './types.ts';
+import { parseDateLoose } from './effective-date.ts';
 
 /**
  * v0.42.7 — link-extraction version stamp. Bump this ISO timestamp whenever the
@@ -27,7 +28,7 @@ import type { PageType } from './types.ts';
  * OR updated_at > links_extracted_at`. It is an ISO-8601 string (NOT a number) —
  * the column is TIMESTAMPTZ and the predicate binds it as `::timestamptz`.
  */
-export const LINK_EXTRACTOR_VERSION_TS = '2026-05-31T00:00:00Z';
+export const LINK_EXTRACTOR_VERSION_TS = '2026-06-06T04:00:00Z';
 
 // ─── Entity references ──────────────────────────────────────────
 
@@ -1089,6 +1090,17 @@ export interface TimelineCandidate {
   detail: string;
 }
 
+export interface PageTimelineDerivationInput {
+  slug: string;
+  title?: string | null;
+  type?: string | null;
+  frontmatter?: Record<string, unknown> | null;
+  effectiveDate?: Date | string | null;
+  effectiveDateSource?: string | null;
+  importFilename?: string | null;
+  existingEntries?: TimelineCandidate[];
+}
+
 // Match: `- **YYYY-MM-DD** | summary` or `- **YYYY-MM-DD** -- summary`
 // or `- **YYYY-MM-DD** - summary` or just `**YYYY-MM-DD** | summary`.
 const TIMELINE_LINE_RE = /^\s*-?\s*\*\*(\d{4}-\d{2}-\d{2})\*\*\s*[|\-–—]+\s*(.+?)\s*$/;
@@ -1148,6 +1160,25 @@ export function parseTimelineEntries(content: string): TimelineCandidate[] {
   return result;
 }
 
+/**
+ * Derive one conservative page-level timeline entry from trustworthy page date
+ * metadata. This intentionally ignores effective_date_source='fallback' because
+ * updated_at/created_at are sync mechanics, not memory events.
+ */
+export function derivePageTimelineEntry(input: PageTimelineDerivationInput): TimelineCandidate | null {
+  const picked = pickPageTimelineDate(input);
+  if (!picked) return null;
+  if (input.existingEntries?.some(entry => entry.date === picked.date)) return null;
+
+  const title = normalizeTimelineTitle(input.title, input.slug);
+  const type = normalizeTimelineType(input.type);
+  return {
+    date: picked.date,
+    summary: `${type} recorded: ${title}`,
+    detail: `Derived from page metadata (${picked.source}) for ${input.slug}.`,
+  };
+}
+
 /** Validate date string represents a real calendar date in ISO YYYY-MM-DD form. */
 function isValidDate(s: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
@@ -1157,6 +1188,56 @@ function isValidDate(s: string): boolean {
   // Use Date object as final check (catches 2026-02-30 etc.)
   const dt = new Date(Date.UTC(y, mo - 1, d));
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+
+function pickPageTimelineDate(input: PageTimelineDerivationInput): { date: string; source: string } | null {
+  const effectiveSource = input.effectiveDateSource ?? null;
+  if (effectiveSource && effectiveSource !== 'fallback') {
+    const date = toIsoDate(input.effectiveDate);
+    if (date) return { date, source: `effective_date:${effectiveSource}` };
+  }
+
+  const fm = input.frontmatter ?? {};
+  for (const field of ['event_date', 'date', 'published', 'date_created', 'created', 'created_at']) {
+    const date = toIsoDate(fm[field]);
+    if (date) return { date, source: `frontmatter:${field}` };
+  }
+
+  const filenameDate = extractFilenameTimelineDate(input.importFilename);
+  if (filenameDate) return { date: filenameDate, source: 'filename' };
+
+  return null;
+}
+
+function toIsoDate(value: unknown): string | null {
+  const parsed = parseDateLoose(value);
+  if (!parsed) return null;
+  const date = parsed.toISOString().slice(0, 10);
+  return isValidDate(date) ? date : null;
+}
+
+function extractFilenameTimelineDate(filename: string | null | undefined): string | null {
+  if (!filename) return null;
+  const match = filename.match(/(?:^|[^\d])(\d{4}-\d{2}-\d{2})(?:[^\d]|$)/);
+  if (!match) return null;
+  return isValidDate(match[1]) ? match[1] : null;
+}
+
+function normalizeTimelineTitle(title: string | null | undefined, slug: string): string {
+  const trimmed = (title ?? '').trim();
+  if (trimmed.length > 0) return trimmed;
+  const parts = slug.split('/');
+  return parts[parts.length - 1] || slug;
+}
+
+function normalizeTimelineType(type: string | null | undefined): string {
+  const raw = (type ?? 'page').trim().toLowerCase();
+  if (!raw) return 'Page';
+  return raw
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map(part => part[0].toUpperCase() + part.slice(1))
+    .join(' ');
 }
 
 // ─── Auto-link config ───────────────────────────────────────────

@@ -29,12 +29,13 @@
  */
 
 import { readFileSync, readdirSync, lstatSync, existsSync } from 'fs';
-import { join, relative, dirname } from 'path';
+import { basename, join, relative, dirname } from 'path';
 import type { BrainEngine, LinkBatchInput, TimelineBatchInput } from '../core/engine.ts';
 import type { PageType } from '../core/types.ts';
 import { parseMarkdown } from '../core/markdown.ts';
 import {
   extractPageLinks, parseTimelineEntries, inferLinkType, makeResolver,
+  derivePageTimelineEntry,
   extractFrontmatterLinks, isGlobalBasenameEnabled, LINK_EXTRACTOR_VERSION_TS,
   WIKILINK_BASENAME_LINK_TYPE,
   buildBasenameIndex, queryBasenameIndex, stripCodeBlocks,
@@ -173,6 +174,82 @@ export interface ExtractedTimelineEntry {
   detail?: string;
 }
 
+function appendDerivedTimelineEntry(
+  entries: ExtractedTimelineEntry[],
+  input: {
+    slug: string;
+    title?: string | null;
+    type?: string | null;
+    frontmatter?: Record<string, unknown> | null;
+    effectiveDate?: Date | string | null;
+    effectiveDateSource?: string | null;
+    importFilename?: string | null;
+  },
+): ExtractedTimelineEntry[] {
+  const derived = derivePageTimelineEntry({
+    ...input,
+    existingEntries: entries.map(e => ({
+      date: e.date,
+      summary: e.summary,
+      detail: e.detail ?? '',
+    })),
+  });
+  if (!derived) return entries;
+  return [
+    ...entries,
+    {
+      slug: input.slug,
+      date: derived.date,
+      source: 'page-date',
+      summary: derived.summary,
+      detail: derived.detail,
+    },
+  ];
+}
+
+function extractTimelineFromMarkdownFile(content: string, relPath: string): ExtractedTimelineEntry[] {
+  const slug = pathToSlug(relPath);
+  const parsed = parseMarkdown(content, relPath);
+  const entries = extractTimelineFromContent(content, slug);
+  return appendDerivedTimelineEntry(entries, {
+    slug,
+    title: parsed.title,
+    type: parsed.type,
+    frontmatter: parsed.frontmatter,
+    importFilename: basename(relPath, '.md'),
+  });
+}
+
+function extractTimelineFromPage(input: {
+  slug: string;
+  title?: string | null;
+  type?: string | null;
+  frontmatter?: Record<string, unknown> | null;
+  compiled_truth?: string | null;
+  timeline?: string | null;
+  effective_date?: Date | string | null;
+  effective_date_source?: string | null;
+  import_filename?: string | null;
+}): ExtractedTimelineEntry[] {
+  const fullContent = `${input.compiled_truth ?? ''}\n${input.timeline ?? ''}`;
+  const entries = parseTimelineEntries(fullContent).map(entry => ({
+    slug: input.slug,
+    date: entry.date,
+    source: '',
+    summary: entry.summary,
+    detail: entry.detail || undefined,
+  }));
+  return appendDerivedTimelineEntry(entries, {
+    slug: input.slug,
+    title: input.title,
+    type: input.type,
+    frontmatter: input.frontmatter,
+    effectiveDate: input.effective_date,
+    effectiveDateSource: input.effective_date_source,
+    importFilename: input.import_filename,
+  });
+}
+
 interface ExtractResult {
   links_created: number;
   timeline_entries_created: number;
@@ -267,17 +344,32 @@ export function extractMarkdownLinks(content: string): { name: string; relTarget
 export function resolveSlug(fileDir: string, relTarget: string, allSlugs: Set<string>): string | null {
   const targetNoExt = relTarget.endsWith('.md') ? relTarget.slice(0, -3) : relTarget;
 
-  const s1 = join(fileDir, targetNoExt);
+  const s1 = joinSlugPath(fileDir, targetNoExt);
   if (allSlugs.has(s1)) return s1;
 
   const parts = fileDir.split('/').filter(Boolean);
   for (let strip = 1; strip <= parts.length; strip++) {
     const ancestor = parts.slice(0, parts.length - strip).join('/');
-    const candidate = ancestor ? join(ancestor, targetNoExt) : targetNoExt;
+    const candidate = ancestor ? joinSlugPath(ancestor, targetNoExt) : targetNoExt;
     if (allSlugs.has(candidate)) return candidate;
   }
 
   return null;
+}
+
+function joinSlugPath(...parts: string[]): string {
+  const out: string[] = [];
+  for (const part of parts
+    .flatMap(part => part.split(/[\\/]+/))
+    .filter(Boolean)) {
+    if (part === '.') continue;
+    if (part === '..') {
+      out.pop();
+      continue;
+    }
+    out.push(part);
+  }
+  return out.join('/');
 }
 
 /**
@@ -1014,7 +1106,7 @@ async function extractForSlugs(
         }
 
         if (doTimeline) {
-          const entries = extractTimelineFromContent(content, slug);
+          const entries = extractTimelineFromMarkdownFile(content, relPath);
           for (const entry of entries) {
             if (dryRun) {
               if (!jsonMode) console.log(`  ${entry.slug}: ${entry.date} — ${entry.summary}`);
@@ -1157,8 +1249,7 @@ async function extractTimelineFromDir(
     onItem: async (file) => {
       try {
         const content = readFileSync(file.path, 'utf-8');
-        const slug = pathToSlug(file.relPath);
-        for (const entry of extractTimelineFromContent(content, slug)) {
+        for (const entry of extractTimelineFromMarkdownFile(content, file.relPath)) {
           if (dryRunSeen) {
             const key = `${entry.slug}::${entry.date}::${entry.summary}`;
             if (dryRunSeen.has(key)) continue;
@@ -1233,7 +1324,7 @@ export async function extractTimelineForSlugs(
     if (!existsSync(filePath)) continue;
     try {
       const content = readFileSync(filePath, 'utf-8');
-      for (const entry of extractTimelineFromContent(content, slug)) {
+      for (const entry of extractTimelineFromMarkdownFile(content, slug + '.md')) {
         try { await engine.addTimelineEntry(entry.slug, { date: entry.date, source: entry.source, summary: entry.summary, detail: entry.detail }, entryOpts); created++; } catch { /* skip */ } // gbrain-allow-direct-insert: gbrain extract single-row fallback for timeline entries
       }
     } catch { /* skip */ }
@@ -1497,8 +1588,17 @@ async function extractTimelineFromDB(
       if (Number.isFinite(sinceMs) && updatedMs <= sinceMs) continue;
     }
 
-    const fullContent = page.compiled_truth + '\n' + page.timeline;
-    const entries = parseTimelineEntries(fullContent);
+    const entries = extractTimelineFromPage({
+      slug,
+      title: page.title,
+      type: page.type,
+      frontmatter: page.frontmatter,
+      compiled_truth: page.compiled_truth,
+      timeline: page.timeline,
+      effective_date: page.effective_date ?? null,
+      effective_date_source: page.effective_date_source ?? null,
+      import_filename: page.import_filename ?? null,
+    });
 
     for (const entry of entries) {
       if (dryRunSeen) {
@@ -1517,7 +1617,7 @@ async function extractTimelineFromDB(
       } else {
         // v0.32.8 F4: thread source_id so the JOIN matches the right page
         // when two sources share the same slug.
-        batch.push({ slug, date: entry.date, summary: entry.summary, detail: entry.detail || '', source_id });
+        batch.push({ slug, date: entry.date, source: entry.source, summary: entry.summary, detail: entry.detail || '', source_id });
         if (batch.length >= BATCH_SIZE) await flush();
       }
     }
@@ -1628,8 +1728,18 @@ async function extractStaleFromDB(
           to_source_id: r.toSourceId, origin_source_id: page.source_id,
         });
       }
-      for (const entry of parseTimelineEntries(fullContent)) {
-        timelineRows.push({ slug: page.slug, date: entry.date, summary: entry.summary, detail: entry.detail || '', source_id: page.source_id });
+      for (const entry of extractTimelineFromPage({
+        slug: page.slug,
+        title: page.title,
+        type: page.type,
+        frontmatter: page.frontmatter,
+        compiled_truth: page.compiled_truth,
+        timeline: page.timeline,
+        effective_date: page.effective_date ?? null,
+        effective_date_source: page.effective_date_source ?? null,
+        import_filename: page.import_filename ?? null,
+      })) {
+        timelineRows.push({ slug: page.slug, date: entry.date, source: entry.source, summary: entry.summary, detail: entry.detail || '', source_id: page.source_id });
       }
       // EVERY processed page is stamped (incl. zero-link pages). D4 race fix:
       // stamp with the row's READ updated_at, NOT now() — a concurrent edit

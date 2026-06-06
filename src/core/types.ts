@@ -607,6 +607,9 @@ export interface StalePageRow {
   compiled_truth: string;
   timeline: string;
   frontmatter: Record<string, unknown>;
+  effective_date?: Date | null;
+  effective_date_source?: string | null;
+  import_filename?: string | null;
   updated_at: Date;
   /**
    * Full-precision (microsecond) UTC ISO string of `updated_at`, projected
