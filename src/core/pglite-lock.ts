@@ -26,6 +26,12 @@ export interface LockHandle {
   acquired: boolean;
 }
 
+interface LockFileData {
+  pid?: unknown;
+  acquired_at?: unknown;
+  command?: unknown;
+}
+
 function getLockDir(dataDir: string | undefined): string {
   // Use the parent of the data dir for the lock, or a temp location for in-memory
   if (!dataDir) {
@@ -44,6 +50,39 @@ function isProcessAlive(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+function readLockFile(lockDir: string): LockFileData | null {
+  try {
+    const lockPath = join(lockDir, LOCK_FILE);
+    const parsed = JSON.parse(readFileSync(lockPath, 'utf-8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as LockFileData : null;
+  } catch {
+    return null;
+  }
+}
+
+function formatLockTimeoutMessage(lockDir: string): string {
+  const lockData = readLockFile(lockDir);
+  if (!lockData) {
+    return `GBrain: Timed out waiting for PGLite lock. Remove ${lockDir} and try again.`;
+  }
+
+  const pid = typeof lockData.pid === 'number' ? String(lockData.pid) : '(unknown pid)';
+  const command = typeof lockData.command === 'string' && lockData.command.trim()
+    ? lockData.command
+    : '(unknown command)';
+  const acquiredAt = typeof lockData.acquired_at === 'number' && Number.isFinite(lockData.acquired_at)
+    ? new Date(lockData.acquired_at).toISOString()
+    : '(unknown time)';
+  const serveHint = /(^|\s)serve(\s|$)/.test(command)
+    ? ' If this is a stale gbrain serve process, stop that process; otherwise wait for the active MCP session to finish.'
+    : ' Stop that process if it is stale, or wait for the active GBrain job to finish.';
+
+  return (
+    `GBrain: Timed out waiting for PGLite lock. Process ${pid} has held it since ${acquiredAt} (command: ${command}). ` +
+    `PGLite is single-writer.${serveHint} If that process is dead, remove ${lockDir} and try again.`
+  );
 }
 
 /**
@@ -110,28 +149,14 @@ export async function acquireLock(dataDir: string | undefined, opts?: { timeoutM
       // mkdir failed — someone else grabbed it between our check and mkdir
       // This is fine, we'll retry
       if (Date.now() - startTime >= timeoutMs) {
-        // Timeout — report which process holds the lock
-        const lockPath = join(lockDir, LOCK_FILE);
-        try {
-          const lockData = JSON.parse(readFileSync(lockPath, 'utf-8'));
-          throw new Error(
-            `GBrain: Timed out waiting for PGLite lock. Process ${lockData.pid} has held it since ${new Date(lockData.acquired_at).toISOString()} (command: ${lockData.command}). ` +
-            `If that process is dead, remove ${lockDir} and try again.`
-          );
-        } catch (readErr) {
-          if (readErr instanceof Error && readErr.message.startsWith('GBrain')) throw readErr;
-          throw new Error(
-            `GBrain: Timed out waiting for PGLite lock. Remove ${lockDir} and try again.`
-          );
-        }
+        throw new Error(formatLockTimeoutMessage(lockDir));
       }
       // Brief wait before retry
       await new Promise(r => setTimeout(r, 500));
     }
   }
 
-  // Should not reach here, but just in case
-  throw new Error(`GBrain: Timed out waiting for PGLite lock.`);
+  throw new Error(formatLockTimeoutMessage(lockDir));
 }
 
 /**

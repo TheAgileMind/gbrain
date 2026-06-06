@@ -268,6 +268,22 @@ describe('runServe stdio lifecycle', () => {
     expect(h.timers.active()).toBe(0);
   });
 
+  test('parent watchdog fires shutdown when ppid flips to 0 (Windows parent vanished)', async () => {
+    const h = makeHarness({ initialParentPid: 8500 });
+    await startInBackground(h.engine, [], h.opts);
+
+    expect(h.timers.active()).toBe(1);
+
+    h.setParentPid(0);
+    h.timers.tickAll();
+
+    const code = await h.exited;
+    expect(code).toBe(0);
+    expect(h.engine.disconnectCalls).toBe(1);
+    expect(h.logs.some(l => l.includes('graceful exit (parent-died)'))).toBe(true);
+    expect(h.timers.active()).toBe(0);
+  });
+
   test('parent watchdog NOT installed when initial ppid is already 1 (legitimate init child)', async () => {
     // Spawned directly under PID 1 (e.g. systemd unit, Docker entrypoint):
     // ppid=1 is the documented steady state, not "parent died". We must
@@ -281,6 +297,17 @@ describe('runServe stdio lifecycle', () => {
     h.signals.emit('SIGTERM');
     await h.exited;
     expect(h.engine.disconnectCalls).toBe(1);
+  });
+
+  test('parent watchdog exits immediately when parent is already gone', async () => {
+    const h = makeHarness({ initialParentPid: 0 });
+    await startInBackground(h.engine, [], h.opts);
+
+    const code = await h.exited;
+    expect(code).toBe(0);
+    expect(h.engine.disconnectCalls).toBe(1);
+    expect(h.logs.some(l => l.includes('graceful exit (parent-died)'))).toBe(true);
+    expect(h.timers.active()).toBe(0);
   });
 
   test('parent watchdog NOT installed when ps probe fails (codex finding #4 / D2-revisited)', async () => {
@@ -297,7 +324,7 @@ describe('runServe stdio lifecycle', () => {
 
     // Watchdog NOT installed — message matches behavior.
     expect(h.timers.active()).toBe(0);
-    expect(h.logs.some(l => l.includes('[gbrain serve] watchdog disabled: ps unavailable'))).toBe(true);
+    expect(h.logs.some(l => l.includes('[gbrain serve] watchdog disabled: parent-death detection unavailable'))).toBe(true);
 
     // Sanity: the other lifecycle paths still work — the shutdown still
     // funnels through stdin EOF / signals, just not via the watchdog.
@@ -400,7 +427,12 @@ describe('runServe stdio lifecycle', () => {
     // Now stop pulsing and wait for the timer to actually fire end-to-end
     // (it ought to elapse within ~1s of the last reset). Awaiting
     // h.exited rather than a wall-clock race makes this deterministic.
-    await h.exited;
+    const keepAlive = setInterval(() => {}, 100);
+    try {
+      await h.exited;
+    } finally {
+      clearInterval(keepAlive);
+    }
     expect(h.engine.disconnectCalls).toBe(1);
     expect(h.logs.some(l => l.includes('stdio-idle-timeout (1s)'))).toBe(true);
   }, 5000);

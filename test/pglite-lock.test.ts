@@ -48,6 +48,30 @@ describe('pglite-lock', () => {
     await releaseLock(lock1);
   });
 
+  test('timeout message identifies live gbrain serve lock holder', async () => {
+    const lockDir = join(TEST_DIR, '.gbrain-lock');
+    mkdirSync(lockDir);
+    writeFileSync(join(lockDir, 'lock'), JSON.stringify({
+      pid: process.pid,
+      acquired_at: Date.now(),
+      command: 'bun run src/cli.ts serve',
+    }));
+
+    let message = '';
+    try {
+      await acquireLock(TEST_DIR, { timeoutMs: 1 });
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err);
+    } finally {
+      rmSync(lockDir, { recursive: true, force: true });
+    }
+
+    expect(message).toContain(`Process ${process.pid}`);
+    expect(message).toContain('bun run src/cli.ts serve');
+    expect(message).toContain('PGLite is single-writer');
+    expect(message).toContain('stale gbrain serve process');
+  });
+
   test('detects and cleans stale lock from dead process', async () => {
     // Simulate a stale lock from a dead process
     const lockDir = join(TEST_DIR, '.gbrain-lock');

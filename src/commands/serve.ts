@@ -47,9 +47,9 @@ export interface ServeOptions {
   setInterval?: (fn: () => void, ms: number) => unknown;
   clearInterval?: (handle: unknown) => void;
   // Test seam for the one-shot watchdog readiness probe. The default
-  // runs `spawnSync('ps', ['-o','ppid=','-p',PID])` and returns true on
-  // success. Tests inject a stub to simulate ps unavailability (e.g.
-  // stripped containers, busybox without procps) without modifying PATH.
+  // uses the platform-specific live-parent reader and returns true on
+  // success. Tests inject a stub to simulate watchdog unavailability
+  // without modifying PATH.
   // When the probe returns false, `installStdioLifecycle` skips the
   // watchdog interval entirely and emits a loud stderr line. Without
   // the probe, the original PR's behavior was a silent no-op: every
@@ -256,17 +256,19 @@ function installStdioLifecycle(
   // the interval from blocking other exit paths.
   //
   // A one-shot startup probe (D2-revisited per codex finding #4) verifies
-  // that the underlying mechanism (`spawnSync('ps')`) actually works on
+  // that the underlying live-parent mechanism actually works on
   // this host. Stripped containers / busybox-without-procps environments
   // would silently fall back to the cached `process.ppid` on every tick
   // — the watchdog claims to be installed but never fires. When the probe
   // fails, we skip installing the interval entirely and log loudly so the
   // operator sees the degraded mode instead of a phantom watchdog.
   const initialParentPid = deps.getParentPid();
-  if (initialParentPid !== 1) {
+  if (initialParentPid === 0) {
+    beginShutdown('parent-died');
+  } else if (initialParentPid !== 1) {
     if (!deps.probeWatchdog()) {
       deps.log(
-        '[gbrain serve] watchdog disabled: ps unavailable, parent-death detection unavailable — child will rely on stdin EOF / signals only',
+        '[gbrain serve] watchdog disabled: parent-death detection unavailable — child will rely on stdin EOF / signals only',
       );
     } else {
       parentWatchdog = deps.setInterval(() => {
@@ -323,6 +325,11 @@ function installStdioLifecycle(
  * a redundant safety net rather than a primary mechanism.
  */
 function readLiveParentPid(): number {
+  if (process.platform === 'win32') {
+    const windowsParentPid = readWindowsLiveParentPid();
+    if (windowsParentPid !== null) return windowsParentPid;
+  }
+
   try {
     const r = spawnSync('ps', ['-o', 'ppid=', '-p', String(process.pid)], {
       encoding: 'utf8',
@@ -336,6 +343,30 @@ function readLiveParentPid(): number {
     /* fall through */
   }
   return process.ppid;
+}
+
+function readWindowsLiveParentPid(): number | null {
+  try {
+    const script = [
+      `$self = Get-CimInstance Win32_Process -Filter "ProcessId = ${process.pid}"`,
+      'if (-not $self) { exit 2 }',
+      '$parentPid = [int]$self.ParentProcessId',
+      '$parent = Get-CimInstance Win32_Process -Filter "ProcessId = $parentPid"',
+      'if ($parent) { [Console]::Write($parentPid) } else { [Console]::Write(0) }',
+    ].join('; ');
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      encoding: 'utf8',
+      timeout: 1000,
+      windowsHide: true,
+    });
+    if (r.status === 0 && typeof r.stdout === 'string') {
+      const n = parseInt(r.stdout.trim(), 10);
+      if (Number.isInteger(n) && n >= 0) return n;
+    }
+  } catch {
+    /* fall through */
+  }
+  return null;
 }
 
 /**
@@ -354,6 +385,10 @@ function readLiveParentPid(): number {
  * at install time and lets the caller short-circuit cleanly.
  */
 function probeWatchdogAvailable(): boolean {
+  if (process.platform === 'win32') {
+    return readWindowsLiveParentPid() !== null;
+  }
+
   try {
     const r = spawnSync('ps', ['-o', 'ppid=', '-p', String(process.pid)], {
       encoding: 'utf8',
